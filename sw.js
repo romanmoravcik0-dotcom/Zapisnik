@@ -3,12 +3,12 @@
    on the next launch; with no signal, open from the copy kept on the phone.
    The app's script carries its version in its address, so a new page always
    pulls the matching script. */
-const VERSION = "v13";
+const VERSION = "v15";
 const CACHE = "zapisnik-" + VERSION;
 const SHELL = [
   "./",
   "./index.html",
-  "./app.js?v=13",
+  "./app.js?v=15",
   "./manifest.json",
   "./icon-180.png",
   "./icon-192.png",

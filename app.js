@@ -9,6 +9,15 @@ const signed = v => (v > 0 ? "+" : v < 0 ? "−" : "") + NF.format(Math.abs(Math
 const MON = ["január","február","marec","apríl","máj","jún","júl","august","september","október","november","december"];
 const monLabel = p => /^\d{4}-\d{2}$/.test(p) ? MON[+p.slice(5)-1] + " " + p.slice(0,4) : p;
 const yearOf = p => +String(p).slice(0,4);
+/* A payout arrives in one month but is pay for the month before it: the one
+   that came on 13. 11. is October's. Periods are stored by the month the money
+   arrived; everything shown — names, months, years — goes by the month it is for. */
+const forMonth = p => {
+  if (!/^\d{4}-\d{2}$/.test(String(p))) return p;
+  const t = yearOf(p)*12 + (+p.slice(5)-1) - 1;
+  return Math.floor(t/12) + "-" + String(t%12 + 1).padStart(2,"0");
+};
+const forYear = p => yearOf(forMonth(p));
 const $ = id => document.getElementById(id);
 
 /* ---------- categories: built from the words actually used in the notes ---------- */
@@ -180,6 +189,8 @@ const fullDay = iso => { const [y,m,d] = String(iso).split("-"); return +d + ". 
    have one, else its month. */
 const payLabel = P => P.payDate ? fullDay(P.payDate) : monLabel(P.p);
 const isDated = P => /^\d{4}-\d{2}$/.test(P.p);
+const forLabel = P => isDated(P) ? monLabel(forMonth(P.p)) : P.p;     // "október 2026"
+const shortDay = iso => { const [,m,d] = String(iso).split("-"); return +d + ". " + +m + "."; };
 /* The budget written under a payout holds until a later payout sets another. */
 function budgetFor(P){
   for (let k = periods.indexOf(P); k >= 0; k--){
@@ -189,8 +200,8 @@ function budgetFor(P){
   return 0;
 }
 const balance = () => entries.length ? running.get(entries[entries.length-1].i) : START;
-const byYear = y => entries.filter(e => yearOf(e.m) === y);
-const allYears = () => [...new Set(entries.map(e => yearOf(e.m)))].sort((a,b)=>a-b);
+const byYear = y => entries.filter(e => forYear(e.m) === y);
+const allYears = () => [...new Set(entries.map(e => forYear(e.m)))].sort((a,b)=>a-b);
 
 function ymNow(){ const d = new Date(); return d.getFullYear() + "-" + String(d.getMonth()+1).padStart(2,"0"); }
 function nextPeriodFor(items){
@@ -308,7 +319,7 @@ function renderHeader(){
   renderBudget(P);
   if (!P){ $("pnote").textContent = "Zatiaľ žiadne položky."; return; }
   const bits = [];
-  if (P.payout) bits.push("Od výplaty <b>" + payLabel(P) + "</b> (" + eur(P.payout) + ")");
+  if (P.payout) bits.push("Výplata za <b>" + forLabel(P) + "</b> (" + (P.payDate ? shortDay(P.payDate) + ", " : "") + eur(P.payout) + ")");
   else bits.push("Obdobie <b>" + monLabel(P.p) + "</b>");
   if (!budgetFor(P)) bits.push("minuté <b>" + eur(Math.max(0, P.burnEx)) + "</b>");
   bits.push("s bývaním <b>" + eur(Math.max(0, P.burn)) + "</b>");
@@ -404,7 +415,9 @@ function renderLedger(){
       const dv = document.createElement("div");
       dv.className = "divider";
       dv.innerHTML = '<span class="dv-t"></span><span class="dv-l"></span><span class="dv-m"></span>';
-      dv.querySelector(".dv-t").textContent = P.payout ? "Od výplaty " + payLabel(P) : (isDated(P) ? monLabel(curP) : curP);
+      dv.querySelector(".dv-t").textContent = P.payout
+        ? "Výplata za " + forLabel(P) + (P.payDate ? " · " + shortDay(P.payDate) : "")
+        : (isDated(P) ? monLabel(curP) : curP);
       dv.querySelector(".dv-m").textContent =
         (P.payout ? "+" + eur(P.payout) + " · " : "") + "minuté " + eur(Math.max(0, P.burnEx));
       host.appendChild(dv);
@@ -446,7 +459,7 @@ function renderPeriods(){
   for (let k = periods.length-1; k >= 0; k--){
     const P = periods[k], prev = periods[k-1];
     if (P.payout){
-      rows.push("<tr>" + td(payLabel(P)) + spentCells(prev) + td("+" + eur(P.payout), "p") + td(eur(P.start)) + "</tr>");
+      rows.push("<tr>" + td(forLabel(P) + (P.payDate ? ' <span style="color:var(--muted);font-weight:400">· ' + shortDay(P.payDate) + "</span>" : "")) + spentCells(prev) + td("+" + eur(P.payout), "p") + td(eur(P.start)) + "</tr>");
     } else {
       rows.push("<tr>" + td(isDated(P) ? monLabel(P.p) : P.p + " (bez mesiacov)") +
         td("—") + td("—") + td("—") + td("—") + td(eur(P.start)) + "</tr>");
@@ -472,21 +485,21 @@ function renderPeriods(){
     '<div class="tscroll"><table><caption>Ako v poznámkach: pri každej výplate koľko si za mesiac minul ' +
     '(bez bývania a s bývaním), aký bol rozpočet, koľko prišlo a zostatok tesne pred výplatou. ' +
     'Kde máš v poznámkach vlastný súčet v zátvorke, je tu presne ten.</caption>' +
-    "<thead><tr><th>Výplata</th><th>Minuté</th><th>S bývaním</th><th>Rozpočet</th><th>Prišlo</th><th>Zostatok</th></tr></thead>" +
+    "<thead><tr><th>Mesiac</th><th>Minuté</th><th>S bývaním</th><th>Rozpočet</th><th>Prišlo</th><th>Zostatok</th></tr></thead>" +
     "<tbody>" + rows.join("") + "</tbody></table></div>";
 }
 
 /* ---------- years ---------- */
 function yearStats(y){
   const es = byYear(y);
-  let tmr = 0, inc = 0, out = 0;
+  let paid = 0, inc = 0, out = 0;
   for (const e of es){
-    if (e.a > 0 && payRe().test(deacc(e.n))) tmr += e.a;
+    if (e.a > 0 && payRe().test(deacc(e.n))) paid += e.a;
     if (e.a > 0) inc += e.a; else out += -e.a;
   }
-  return {y, n:es.length, tmr, inc, out, net: inc-out, entries: es};
+  return {y, n:es.length, paid, inc, out, net: inc-out, entries: es};
 }
-const periodsOf = y => periods.filter(P => yearOf(P.p) === y && /^\d{4}-\d{2}$/.test(P.p));
+const periodsOf = y => periods.filter(P => /^\d{4}-\d{2}$/.test(P.p) && forYear(P.p) === y);
 
 function renderYears(){
   const host = $("v-years");
@@ -517,7 +530,7 @@ function renderYears(){
 
   let chart = "";
   if (pa.length || pb.length){
-    const get = (ps, m) => { const P = ps.find(x => +x.p.slice(5) === m); return P ? P.payout : 0; };
+    const get = (ps, m) => { const P = ps.find(x => +forMonth(x.p).slice(5) === m); return P ? P.payout : 0; };
     const months = [...Array(12).keys()].map(i=>i+1).filter(m => get(pa,m) || get(pb,m));
     const max = Math.max(...months.flatMap(m => [get(pa,m), get(pb,m)]), 1);
     const bar = (v, color, yr) => v
@@ -548,7 +561,7 @@ function renderYears(){
 
   const rows = ys.slice().reverse().map(y => {
     const s = yearStats(y);
-    return "<tr><td>" + y + "</td><td>" + (s.tmr ? eur(s.tmr) : "—") + "</td><td>" + eur(s.inc) +
+    return "<tr><td>" + y + "</td><td>" + (s.paid ? eur(s.paid) : "—") + "</td><td>" + eur(s.inc) +
       "</td><td>" + eur(s.out) + '</td><td class="' + (s.net>0?"p":s.net<0?"n":"") + '">' + signed(s.net) +
       "</td><td>" + s.n + "</td></tr>";
   }).join("");
@@ -557,7 +570,7 @@ function renderYears(){
     '<div class="sel"><label for="selA">Porovnať</label><select id="selA">' + opt(selA) + "</select>" +
     '<label for="selB">s rokom</label><select id="selB">' + opt(selB) + "</select></div>" +
     cmp + chart + catHtml +
-    '<div class="tscroll"><table><caption>Rok sa počíta podľa mesiaca výplaty.</caption>' +
+    '<div class="tscroll"><table><caption>Výplata sa počíta do mesiaca, za ktorý je — tá z 13. januára patrí do decembra predošlého roka.</caption>' +
     "<thead><tr><th>Rok</th><th>Výplaty</th><th>Príjmy</th><th>Výdavky</th><th>Usporené</th><th>Položiek</th></tr></thead>" +
     "<tbody>" + rows + "</tbody></table></div>";
   $("selA").addEventListener("change", ev => { host.dataset.a = ev.target.value; renderYears(); });
@@ -990,7 +1003,7 @@ for (const id of ["ledger","periods","years","data"]){
   });
 }
 
-const APP_VERSION = "v13";
+const APP_VERSION = "v15";
 
 /* ---------- boot ---------- */
 (async () => {
