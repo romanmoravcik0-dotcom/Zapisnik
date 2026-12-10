@@ -39,7 +39,15 @@ const deacc = s => String(s).normalize("NFD").replace(/[̀-ͯ]/g,"").toLowerCase
 const DEFAULT_PAY_WORDS = ["vyplata", "mzda"];
 let payWords = DEFAULT_PAY_WORDS.slice();
 const payRe = () => new RegExp(payWords.map(w => w.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")).join("|") || "\\u0000");
-const isPayout = e => e.a >= 600 && payRe().test(deacc(e.n));
+/* A payout is a large income named with the payout word — or with a one-letter
+   slip of it, the way the notes have "TM" and "trmr" for "tmr". */
+function payMatch(n){
+  const d = deacc(n);
+  if (payRe().test(d)) return true;
+  const w = d.split(/[^a-z0-9]+/).filter(Boolean)[0] || "";
+  return w.length >= 2 && payWords.some(p => p.length >= 3 && lev(w, p) <= 1);
+}
+const isPayout = e => e.a >= 600 && payMatch(e.n);
 function category(e){
   if (e.fix) return "Dorovnanie";
   const d = deacc(e.n);
@@ -241,10 +249,62 @@ async function load(){
     budgets = doc.budgets && typeof doc.budgets === "object" ? doc.budgets : {};
     if (typeof doc.budget === "number" && doc.budget > 0 && !Object.keys(budgets).length) legacyBudget = doc.budget;
   }
+  const fixed = rekeyPeriods();
   rebuild();
   if (legacyBudget && periods.length){ budgets[periods[periods.length-1].p] = legacyBudget; legacyBudget = 0; }
+  if (fixed) persist();
 }
 let legacyBudget = 0;
+
+/* Each payout opens its period, and the period is named by the month the
+   payout arrived — taken from its date, not from counting payouts, so one
+   payout the app did not recognise cannot shift every month after it.
+   Undated payouts take their month from the nearest dated one. Budgets and the
+   month totals from the notes move with their payout. */
+function rekeyPeriods(){
+  const list = entries.slice().sort((a, b) => a.i - b.i);
+  const pays = [];
+  list.forEach((e, k) => { if (isPayout(e)) pays.push(k); });
+  if (!pays.length) return false;
+  const toT = k => yearOf(k)*12 + (+String(k).slice(5,7) - 1);
+  const fromT = t => Math.floor(t/12) + "-" + String(t%12 + 1).padStart(2,"0");
+  const dated = pays.map(k => /^\d{4}-\d{2}-\d{2}$/.test(String(list[k].d || "")) ? toT(list[k].d.slice(0,7)) : null);
+  if (dated.every(t => t === null)) return false;
+  const T = dated.map((t, k) => {
+    if (t !== null) return t;
+    let best = null;
+    dated.forEach((u, j) => { if (u !== null && (best === null || Math.abs(j-k) < Math.abs(best-k))) best = j; });
+    return dated[best] + (k - best);
+  });
+  for (let k = 1; k < T.length; k++) if (T[k] <= T[k-1]) T[k] = T[k-1] + 1;
+
+  // old key -> new key, through the payout that opens each old period
+  const moved = new Map(), opensOld = new Map();
+  pays.forEach((k, n) => {
+    const old = list[k].m, nk = fromT(T[n]);
+    opensOld.set(old, (opensOld.get(old) || 0) + 1);
+    if (!moved.has(old)) moved.set(old, nk);
+  });
+  let changed = false;
+  pays.forEach((k, n) => {
+    const nk = fromT(T[n]), end = n+1 < pays.length ? pays[n+1] : list.length;
+    for (let j = k; j < end; j++) if (list[j].m !== nk){ list[j].m = nk; changed = true; }
+  });
+  if (!changed) return false;
+  const remap = (obj, dropSplit) => {
+    const out = {};
+    for (const [old, v] of Object.entries(obj)){
+      if (dropSplit && (opensOld.get(old) || 0) > 1) continue;   // one old period became two: its total no longer fits either
+      out[moved.has(old) ? moved.get(old) : old] = v;
+    }
+    return out;
+  };
+  // the period that held a payout it did not recognise, plus its own: split in two
+  for (const [old, cnt] of opensOld) if (cnt > 1) delete written[old];
+  budgets = remap(budgets, false);
+  written = remap(written, true);
+  return true;
+}
 
 /* ---------- mutations ---------- */
 async function addItems(items){
@@ -260,11 +320,11 @@ async function editEntry(entry, amount, note, date){
   if (!e) return;
   e.a = amount; e.n = note;
   if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) e.d = date; else if (!date) delete e.d;
-  rebuild(); render(); await persist();
+  rekeyPeriods(); rebuild(); render(); await persist();
 }
 async function deleteEntry(entry){
   entries = entries.filter(e => e.i !== entry.i);
-  rebuild(); render(); await persist();
+  rekeyPeriods(); rebuild(); render(); await persist();
 }
 
 let toastT = null;
@@ -878,7 +938,7 @@ $("notes-apply").addEventListener("click", async () => {
   written = notesDraft.written || {};
   importV = IMPORT_V;
   shown = 60; openEditor = null;
-  rebuild(); await persist(); render();
+  rekeyPeriods(); rebuild(); await persist(); render();
   $("notes").value = ""; $("notes-apply").hidden = true;
   $("notes-info").textContent = "";
   notesDraft = null;
@@ -914,7 +974,7 @@ $("paysave").addEventListener("click", async () => {
   const words = String($("paywords").value).split(",").map(w => deacc(w).trim()).filter(Boolean);
   if (!words.length){ toast("Napíš aspoň jedno slovo."); return; }
   payWords = words;
-  rebuild(); await persist(); render();
+  rekeyPeriods(); rebuild(); await persist(); render();
   toast("Výplatu rozpoznám podľa: " + words.join(", ") + ".");
 });
 $("startsave").addEventListener("click", async () => {
@@ -1003,7 +1063,7 @@ for (const id of ["ledger","periods","years","data"]){
   });
 }
 
-const APP_VERSION = "v15";
+const APP_VERSION = "v16";
 
 /* ---------- boot ---------- */
 (async () => {
